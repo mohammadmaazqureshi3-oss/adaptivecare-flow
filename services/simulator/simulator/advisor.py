@@ -59,6 +59,9 @@ def advise(p: Pathway, sc: Scenario, budget: float, reps: int = ADVISOR_REPS) ->
     roles = human_roles(p)
     staff = {r: 1 for r in roles}
     rounds: list[dict[str, Any]] = []
+    if sc.cost_of(staff) > budget:
+        reason = "one person per role already costs more than the budget"
+        return Advice(staff, sc.cost_of(staff), False, rounds, None, reason)
     for _ in range(MAX_ROUNDS):
         res = replicate(p, sc.with_staff(staff), adaptive=False, reps=reps)
         rounds.append(

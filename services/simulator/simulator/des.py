@@ -318,11 +318,22 @@ class Replication:
             f"queue[{role}]": pool.queue_avg.mean(end),
         }
 
+    def _still_waiting(self, target: Target) -> dict[tuple[str, int], float]:
+        """Patients still queued at the end who are already past the limit: late for certain.
+        (Those within it are left out: their wait is not known yet.)"""
+        end = self.sc.horizon_min
+        return {
+            (item.node.id, item.case.id): end - item.requested
+            for pool in self.pools.values()
+            for item in pool.queue
+            if item.requested >= self.sc.warmup_min and end - item.requested > target.max_wait_min
+        }
+
     def _target_share(self, target: Target) -> float:
         """Share of the patients the target names whose wait for its task exceeded the limit."""
         waits = [
             w
-            for (node_id, cid), w in self.task_waits.items()
+            for (node_id, cid), w in (self._still_waiting(target) | self.task_waits).items()
             if node_id == target.task
             and (target.urgency_max is None or self.urgencies[cid] <= target.urgency_max)
         ]

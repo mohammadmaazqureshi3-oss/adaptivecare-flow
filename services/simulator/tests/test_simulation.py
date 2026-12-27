@@ -188,3 +188,9 @@ def test_without_the_mix_file_the_illustrative_mix_is_used(tmp_path: object) -> 
 
     mix, source = load_default_mix(Path(str(tmp_path)) / "absent.json")
     assert mix == ILLUSTRATIVE_MIX and source.startswith("illustrative")
+
+
+def test_sim03_patients_never_served_count_as_waiting_too_long() -> None:
+    """With nobody on duty no wait ever ends; that must not read as "every target met"."""
+    sc = scenario(staff={"nurse": 0}, targets=[{"task": "see", "max_wait_min": 5, "max_share": 0.05}])
+    assert simulate(single_queue(10), sc, 1)[sc.targets[0].metric] == 1.0

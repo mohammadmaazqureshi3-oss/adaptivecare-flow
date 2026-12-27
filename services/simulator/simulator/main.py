@@ -73,6 +73,14 @@ class Jobs:
     def __init__(self, db: Database, fetch_version: FetchVersion, workers: int = 2) -> None:
         self.db, self.fetch_version = db, fetch_version
         self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="simulation")
+        self._fail_interrupted()
+
+    def _fail_interrupted(self) -> None:
+        """Jobs run in this process: whatever was unfinished at a restart will never finish."""
+        with self.db.sessions.begin() as s:
+            for job in s.scalars(select(JobRow).where(JobRow.status.in_(("queued", "running")))):
+                job.status, job.finished_at = "failed", now()
+                job.error = "the simulator was restarted while this ran; please start it again"
 
     def submit(self, version_id: int, body: SimulationIn, author: str) -> JobRow:
         v = self.fetch_version(version_id)

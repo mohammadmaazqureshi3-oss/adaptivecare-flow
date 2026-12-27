@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from models import triage, two_roles
-from simulator.db import Database, make_engine
+from simulator.db import Database, JobRow, make_engine
 from simulator.main import create_app
 
 VERSIONS = {1: triage(), 2: two_roles()}
@@ -82,3 +82,18 @@ def test_bad_scenario_and_missing_budget(client: TestClient) -> None:
         client.post("/versions/1/simulations", json={"scenario": SCENARIO, "advise": True}).status_code == 422
     )
     assert client.get("/simulations/999").status_code == 404
+
+
+def test_sim01_a_job_cut_off_by_a_restart_is_reported_as_failed(tmp_path: Path) -> None:
+    """The work ran in the old process; without this the client would poll for ever."""
+    db = Database(make_engine(f"sqlite:///{tmp_path / 'restart.db'}"))
+    with db.sessions.begin() as s:
+        for status in ("queued", "running", "done"):
+            s.add(
+                JobRow(version_id=1, pathway="triage", version=1, kind="simulate", scenario={}, status=status)
+            )
+    client = TestClient(create_app(db, fetch))
+    jobs = client.get("/simulations").json()
+    assert [j["status"] for j in jobs] == ["done", "failed", "failed"]
+    assert "restarted" in jobs[1]["error"] and jobs[1]["finished_at"]
+    db.engine.dispose()

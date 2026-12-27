@@ -59,3 +59,11 @@ def test_shortfall_is_zero_exactly_when_targets_are_met() -> None:
     tight = scenario(staff={"nurse": 1, "doctor": 1})
     res = replicate(two_roles(), tight, adaptive=False, reps=10)
     assert not meets(res, tight.targets) and shortfall(res, tight.targets) > 0
+
+
+def test_sim03_a_staffing_over_the_budget_is_never_recommended() -> None:
+    """Even one person per role costs more than this budget, though it meets the targets."""
+    easy = scenario(arrivals_per_hour=0.1)
+    assert advise(two_roles(), easy, budget=1000).feasible
+    advice = advise(two_roles(), easy, budget=0.5)
+    assert not advice.feasible and "budget" in advice.reason
