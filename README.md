@@ -73,7 +73,15 @@ web (React) ──► gateway ──► auth · designer · verifier · simulato
 
 ```bash
 cp .env.example .env
-docker compose up --build
+docker compose up --build -d
+.venv/bin/python scripts/seed_demo.py    # once: demo users, beds and pathways (needs the .venv below)
+```
+
+To stop it, remove the engines the deployer started, then the rest (add `-v` to erase the data too):
+
+```bash
+docker ps -aq --filter label=adaptivecare.role=engine | xargs docker rm -f
+docker compose down
 ```
 
 Open <https://localhost:8443> (a self-signed certificate is made at start; <http://localhost:8080>
@@ -95,6 +103,12 @@ cp .env.example .env
 ./scripts/dev.sh                          # gateway :8000 … simulator :8008, scores :8009, engines :8010+
 .venv/bin/python scripts/seed_demo.py     # demo users, beds, the clinical pathways verified, published, deployed
 npm --prefix web install && npm --prefix web run dev   # web app on http://localhost:5173
+```
+
+After the first setup, one command does the last three steps and stops everything on Ctrl-C:
+
+```bash
+./scripts/start.sh
 ```
 
 ### Demo accounts

@@ -2,7 +2,7 @@
 #   cp .env.example .env && docker compose up --build
 # Users reach the system only through the gateway (8000) and the web app (8080).
 # Engine containers are not listed: the deployer starts one per deployed pathway
-# version from Sprint 4 (plan Section 9). The image is built under the "engine" profile.
+# version from Sprint 4 (plan Section 9); the "engine" entry below only builds their image.
 
 name: adaptivecare  # fixes the network name engines join: adaptivecare_default
 
@@ -92,11 +92,12 @@ services:
     build: { context: ., dockerfile: services/scores/Dockerfile }
 
   engine:
-    # Image only: the deployer starts one container per deployed version (DEP-01).
-    # Build it with: docker compose --profile engine build engine
+    # Image only: the deployer starts one container per deployed version (DEP-01). Listed here
+    # so that "docker compose up --build" builds the image; this container just exits (code 0).
     build: { context: ., dockerfile: services/engine/Dockerfile }
     image: adaptivecare/engine:dev
-    profiles: ["engine"]
+    command: ["true"]
+    restart: "no"
 
   prometheus:
     # MON-03 (Should): docker compose --profile monitoring up -d, then http://localhost:9090

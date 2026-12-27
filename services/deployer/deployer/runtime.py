@@ -4,8 +4,8 @@
 it, NFR-SEC-04). ``LocalRuntime`` runs engines inside the dev stack's process. Tests use
 a fake. All three answer the same three questions: start it, is it healthy, stop it.
 
-Status: ``DockerRuntime`` follows the Docker Engine API but has not yet run against a
-daemon (Docker was unavailable in Sprint 4); the deploy logic is tested with a fake.
+Status: ``DockerRuntime`` has run against Docker 29 (deploy, restart, drain, retire); the
+automated tests of the deploy logic use a fake.
 """
 
 from __future__ import annotations

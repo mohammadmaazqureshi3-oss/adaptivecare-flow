@@ -7,9 +7,8 @@ returns (so a crash before commit means redelivery, never loss); prefetch 1.
 pika connections are not thread-safe, so publishing uses its own connection behind a
 lock, and each consumer queue gets a thread with its own connection.
 
-Status: written against the pika 1.4 API; not yet run against a live broker (Docker was
-unavailable during Sprint 3). The in-memory bus has the same semantics and carries the
-tests; the Compose integration test in Sprint 3's plan runs this class.
+Status: run against RabbitMQ 3 in Docker Compose, also with the broker restarted while
+cases were running. The in-memory bus has the same semantics and carries the tests.
 """
 
 from __future__ import annotations
