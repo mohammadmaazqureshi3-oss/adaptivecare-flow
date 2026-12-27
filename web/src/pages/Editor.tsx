@@ -30,6 +30,7 @@ import {
   quickChecks,
   replay,
   toFlow,
+  withoutFallbackTo,
   type EdgeData,
   type FlowEdge,
   type FlowNode,
@@ -111,9 +112,11 @@ function EditorInner({ pathwayId, user }: { pathwayId: string; user: User }) {
   const onNodesChange = useCallback(
     (changes: NodeChange<FlowNode>[]) => {
       onNodesChangeBase(changes);
+      const removed = new Set(changes.flatMap((c) => (c.type === "remove" ? [c.id] : [])));
+      if (removed.size > 0) setNodes((ns) => withoutFallbackTo(ns, removed));
       if (changes.some((c) => c.type === "remove" || (c.type === "position" && c.dragging === false))) setDirty(true);
     },
-    [onNodesChangeBase],
+    [onNodesChangeBase, setNodes],
   );
   const onEdgesChange = useCallback(
     (changes: EdgeChange<FlowEdge>[]) => {
@@ -183,9 +186,7 @@ function EditorInner({ pathwayId, user }: { pathwayId: string; user: User }) {
     if (!selection) return;
     if (selection.kind === "node") {
       const id = selection.id;
-      setNodes((ns) =>
-        ns.filter((n) => n.id !== id).map((n) => (n.data.fallback === id ? { ...n, data: { ...n.data, fallback: undefined } } : n)),
-      );
+      setNodes((ns) => withoutFallbackTo(ns.filter((n) => n.id !== id), new Set([id])));
       setEdges((es) => es.filter((e) => e.source !== id && e.target !== id));
     } else {
       setEdges((es) => es.filter((e) => e.id !== selection.id));

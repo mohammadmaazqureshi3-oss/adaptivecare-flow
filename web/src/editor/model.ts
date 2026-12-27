@@ -176,6 +176,13 @@ export function fallbackEdges(nodes: FlowNode[]): FlowEdge[] {
     }));
 }
 
+/** After nodes were deleted: a task must not keep a fallback to a node that is gone. */
+export function withoutFallbackTo(nodes: FlowNode[], removed: Set<string>): FlowNode[] {
+  return nodes.map((n) =>
+    n.data.fallback && removed.has(n.data.fallback) ? { ...n, data: { ...n.data, fallback: undefined } } : n,
+  );
+}
+
 /** The same id pathway-core gives a fallback arrow, so Verifier paths can be drawn on it. */
 export function fallbackEdgeId(task: string, target: string): string {
   return `${task}~>${target}`;

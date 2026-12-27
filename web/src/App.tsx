@@ -46,7 +46,17 @@ export function App() {
   const clinical = CLINICAL_ROLES.includes(user.role);
   // Admins land on monitoring (MON-03); everyone else on their main work.
   const home = user.role === "admin" ? "monitor" : canSeePathways ? "pathways" : clinical ? "tasks" : "home";
-  const [section = home, id, sub] = route;
+  const allowed: Record<string, boolean> = {
+    pathways: canSeePathways,
+    tasks: clinical,
+    patients: clinical,
+    monitor: tabsFor(user.role).length > 0,
+    alerts: user.role === "manager" || user.role === "admin",
+    users: user.role === "admin",
+  };
+  // The address can still name a page of the previous user (another role): show this role's home then.
+  const [section, id, sub] = route.length > 0 && allowed[route[0]] ? route : [home];
+  const simulating = sub === "simulate" && user.role !== "admin"; // the gateway lets designers and managers simulate
 
   return (
     <div className="app">
@@ -100,8 +110,8 @@ export function App() {
       </header>
       <main className="content">
         {section === "pathways" && canSeePathways && !id && <PathwayList user={user} onOpen={(pid) => go(`/pathways/${pid}`)} />}
-        {section === "pathways" && canSeePathways && id && sub !== "simulate" && <Editor key={id} pathwayId={id} user={user} />}
-        {section === "pathways" && canSeePathways && id && sub === "simulate" && <Simulate key={id} pathwayId={id} user={user} />}
+        {section === "pathways" && canSeePathways && id && !simulating && <Editor key={id} pathwayId={id} user={user} />}
+        {section === "pathways" && canSeePathways && id && simulating && <Simulate key={id} pathwayId={id} user={user} />}
         {section === "users" && user.role === "admin" && <Users me={user} />}
         {section === "patients" && clinical && <Patients />}
         {section === "tasks" && clinical && <Tasks user={user} />}

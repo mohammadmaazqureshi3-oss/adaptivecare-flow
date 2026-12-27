@@ -8,6 +8,7 @@ import {
   quickChecks,
   replay,
   toFlow,
+  withoutFallbackTo,
   type PathwayModel,
 } from "./model";
 
@@ -65,6 +66,14 @@ describe("editing helpers", () => {
       condition: "",
     });
     expect(newEdgeData("task", [])).toEqual({});
+  });
+
+  it("drops a fallback to a deleted node, so the pathway can still be saved", () => {
+    const { nodes } = toFlow(triage);
+    const target = nodes.find((n) => n.data.fallback)!.data.fallback!;
+    const left = withoutFallbackTo(nodes.filter((n) => n.id !== target), new Set([target]));
+    expect(left.some((n) => n.data.fallback === target)).toBe(false);
+    expect(left.find((n) => n.id === "vitals")).toBe(nodes.find((n) => n.id === "vitals")); // others untouched
   });
 
   it("picks unused ids", () => {
