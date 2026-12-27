@@ -7,10 +7,11 @@ from pathlib import Path
 
 import pytest
 from care_events import Event, InMemoryBus, OutboxRow
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from worklist.db import Database, TaskRow, make_engine
-from worklist.main import create_app
+from worklist.main import claim, create_app, get_task
 
 NURSE = {"x-user-email": "nadia@x.org", "x-user-role": "nurse"}
 NURSE2 = {"x-user-email": "nick@x.org", "x-user-role": "nurse"}
@@ -322,3 +323,36 @@ def test_reporting_a_problem_fails_the_task(client: TestClient, db: Database) ->
     with db.sessions() as s:
         reply = Event.from_json(s.scalars(select(OutboxRow)).one().event_json)
     assert reply.type == "TaskFailed" and reply.payload["temporary"] is False
+
+
+def test_wrk01_two_nurses_claiming_at_once_get_one_owner(client: TestClient, db: Database) -> None:
+    """Both read the task as open; only the first claim may win."""
+    deliver(client, request())
+    tid = client.get("/tasks", headers=NURSE).json()[0]["id"]
+    with db.sessions() as first, db.sessions() as second:
+        seen = [get_task(first, tid, "nurse"), get_task(second, tid, "nurse")]
+        assert [t.status for t in seen] == ["open", "open"]
+        assert claim(tid, first, "nadia@x.org", "nurse")["assignee"] == "nadia@x.org"
+        with pytest.raises(HTTPException) as refused:
+            claim(tid, second, "nick@x.org", "nurse")  # this session still sees "open"
+    assert refused.value.status_code == 409 and "nadia@x.org" in refused.value.detail
+    assert client.get("/tasks", headers=NURSE).json()[0]["assignee"] == "nadia@x.org"
+
+
+def test_mon02_an_escalated_task_does_not_keep_the_first_claim_time(client: TestClient) -> None:
+    """The dashboard's waits per role: the charge nurse has not taken this task yet."""
+    deliver(client, request())
+    tid = client.get("/tasks", headers=NURSE).json()[0]["id"]
+    client.post(f"/tasks/{tid}/claim", headers=NURSE)
+    moved = Event(
+        "TaskReassigned",
+        {"task_id": "t0.1@vitals#1", "role": "charge_nurse", "level": 1},
+        case_id="case-1",
+        pathway="triage",
+        version=1,
+    )
+    deliver(client, moved)
+    charge = {"x-user-email": "cara@x.org", "x-user-role": "charge_nurse"}
+    [task] = client.get("/tasks", headers=charge).json()
+    assert task["status"] == "open" and task["claimed_at"] is None
+    assert client.get("/dashboard").json()["waits"] == {}

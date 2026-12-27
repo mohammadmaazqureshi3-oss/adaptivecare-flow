@@ -151,8 +151,10 @@ def get_pathway(s: Session, pathway_id: str) -> PathwayRow:
     return p
 
 
-def get_version(s: Session, version_id: int) -> VersionRow:
-    v = s.get(VersionRow, version_id)
+def get_version(s: Session, version_id: int, lock: bool = False) -> VersionRow:
+    """The version, or 404. ``lock`` holds its row until the commit, so that saving and
+    publishing at the same moment cannot overwrite each other (PostgreSQL)."""
+    v = s.get(VersionRow, version_id, with_for_update=lock or None)
     if v is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "version not found")
     return v
@@ -220,7 +222,7 @@ def read_version(version_id: int, s: SessionDep) -> dict[str, Any]:
 
 @router.put("/versions/{version_id}")
 def save_draft(version_id: int, body: VersionIn, s: SessionDep, author: Author = "unknown") -> dict[str, Any]:
-    v = get_version(s, version_id)
+    v = get_version(s, version_id, lock=True)
     if v.status in FROZEN:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{v.status} versions are immutable; start a new draft")
     v.model = validated(body.model, v)
@@ -234,8 +236,16 @@ def save_draft(version_id: int, body: VersionIn, s: SessionDep, author: Author =
 def verify_version(
     version_id: int, s: SessionDep, verify: Annotated[VerifyFn, Depends(verifier)]
 ) -> dict[str, Any]:
+    """VER-01: run the Verifier. Its report counts only for the exact model it checked."""
     v = get_version(s, version_id)
-    report = verify(v.model)
+    checked = v.model
+    s.rollback()  # no open transaction while the Verifier works
+    report = verify(checked)
+    s.refresh(v, with_for_update=True)
+    if v.model != checked:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "the draft changed while it was being verified; verify it again"
+        )
     if v.status not in FROZEN:
         v.report = report
         v.status = "verified" if report["status"] == "SAFE" else "draft"
@@ -245,7 +255,7 @@ def verify_version(
 
 @router.post("/versions/{version_id}/publish")
 def publish(version_id: int, s: SessionDep) -> dict[str, Any]:
-    v = get_version(s, version_id)
+    v = get_version(s, version_id, lock=True)
     if v.status in FROZEN:
         raise HTTPException(status.HTTP_409_CONFLICT, f"this version is already {v.status}")
     if v.status != "verified":

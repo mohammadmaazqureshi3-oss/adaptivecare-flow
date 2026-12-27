@@ -129,3 +129,17 @@ def test_nfr_sec01_missing_expired_forged_and_wrong_kind_tokens(client: TestClie
     assert client.get("/auth/me", headers=bearer(forged)).status_code == 401
     assert client.get("/auth/me", headers=bearer(body["refresh_token"])).status_code == 401
     assert client.post("/auth/refresh", json={"refresh_token": body["access_token"]}).status_code == 401
+
+
+def test_auth02_a_password_longer_than_bcrypt_reads_is_refused_cleanly(client: TestClient) -> None:
+    """bcrypt takes at most 72 BYTES; accented letters need two each."""
+    r = client.post("/auth/login", json={"email": ADMIN["email"], "password": "x" * 100})
+    assert r.status_code == 401
+    admin = bearer(login(client, **ADMIN)["access_token"])
+    user = {"name": "Zoë", "email": "zoe@example.org", "password": "é" * 40, "role": "nurse"}
+    assert client.post("/users", json=user, headers=admin).status_code == 422
+    ok = client.post("/users", json={**user, "password": "é" * 36}, headers=admin)
+    assert ok.status_code == 201
+    uid = ok.json()["id"]
+    assert client.patch(f"/users/{uid}", json={"password": "é" * 40}, headers=admin).status_code == 422
+    login(client, "zoe@example.org", "é" * 36)

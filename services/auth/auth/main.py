@@ -11,13 +11,23 @@ from typing import Annotated, Any
 
 import jwt
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 from service_metrics import instrument
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from auth.db import Database, LoginLog, User, make_engine
-from auth.security import ROLES, check_password, hash_password, make_token, read_token
+from auth.security import MAX_PASSWORD_BYTES, ROLES, check_password, hash_password, make_token, read_token
+
+
+def fits_bcrypt(v: str) -> str:
+    """The limit is in bytes: accented letters and symbols take two or more each."""
+    if len(v.encode()) > MAX_PASSWORD_BYTES:
+        raise ValueError(f"password is too long (at most {MAX_PASSWORD_BYTES} bytes)")
+    return v
+
+
+Password = Annotated[str, Field(min_length=8), AfterValidator(fits_bcrypt)]
 
 
 class LoginIn(BaseModel):
@@ -32,7 +42,7 @@ class RefreshIn(BaseModel):
 class UserIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=254)
-    password: str = Field(min_length=8, max_length=72)  # bcrypt reads at most 72 bytes
+    password: Password
     role: str
 
     @field_validator("role")
@@ -47,7 +57,7 @@ class UserPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     role: str | None = None
     active: bool | None = None
-    password: str | None = Field(default=None, min_length=8, max_length=72)
+    password: Password | None = None
 
     @field_validator("role")
     @classmethod

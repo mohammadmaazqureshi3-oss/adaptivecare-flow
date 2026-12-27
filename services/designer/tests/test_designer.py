@@ -190,3 +190,22 @@ def test_dep02_version_moves_forward_to_draining_and_retired_only(client: TestCl
         listener.on_event(Event(kind, {"version_id": vid}))
     assert client.get(f"/versions/{vid}").json()["status"] == "retired"
     assert client.post("/pathways/triage/versions").status_code == 201
+
+
+def test_ver01_a_save_during_verification_is_not_marked_verified(tmp_path: Path) -> None:
+    """The report belongs to the model that was checked: if the draft changes meanwhile, the
+    new content must be verified again before it can be published."""
+    db = Database(make_engine(f"sqlite:///{tmp_path / 'designer.db'}"))
+    changed = load("imaging_deadlock")
+
+    def slow_verifier(model: dict[str, Any]) -> dict[str, Any]:
+        assert client.put(f"/versions/{vid}", json={"model": changed}).status_code == 200
+        return in_process_verifier(model)
+
+    client = TestClient(create_app(db, verify=slow_verifier))
+    vid = new_pathway(client)["latest_version"]["id"]  # Start -> End: SAFE
+    assert client.post(f"/versions/{vid}/verify").status_code == 409
+    after = client.get(f"/versions/{vid}").json()
+    assert after["status"] == "draft" and after["report"] is None
+    assert client.post(f"/versions/{vid}/publish").status_code == 409
+    db.engine.dispose()

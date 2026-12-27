@@ -18,6 +18,7 @@ ROLES = ("admin", "designer", "nurse", "charge_nurse", "doctor", "manager")
 ACCESS_TTL = timedelta(minutes=15)
 REFRESH_TTL = timedelta(hours=8)
 ALGORITHM = "HS256"
+MAX_PASSWORD_BYTES = 72  # bcrypt reads no more, and refuses longer input
 
 
 def secret() -> str:
@@ -32,6 +33,9 @@ def hash_password(password: str) -> str:
 
 
 def check_password(password: str, hashed: str) -> bool:
+    """True when the password matches. One that is too long was never accepted, so it is wrong."""
+    if len(password.encode()) > MAX_PASSWORD_BYTES:
+        return False
     return bcrypt.checkpw(password.encode(), hashed.encode())
 
 

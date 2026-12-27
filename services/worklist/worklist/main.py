@@ -28,7 +28,7 @@ from care_events.rabbit import RabbitBus
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
 from service_metrics import case_context, instrument
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from worklist.alerts import (
@@ -164,6 +164,7 @@ class Consumer:
         t = self._task_for(s, e)
         if t is not None and t.status in ("open", "claimed") and e.payload.get("level", 0) > t.level:
             t.role, t.level, t.status, t.assignee = e.payload["role"], e.payload["level"], "open", None
+            t.claimed_at = None  # the new role has not taken it yet (MON-02 waits per role)
             t.due_at = _parse(e.payload.get("due_at"))
 
     def _cancel_task(self, s: Session, e: Event) -> None:
@@ -187,7 +188,7 @@ class Consumer:
     @staticmethod
     def _task_for(s: Session, e: Event) -> TaskRow | None:
         q = select(TaskRow).where(TaskRow.case_id == e.case_id, TaskRow.wait_id == e.payload.get("task_id"))
-        return s.scalars(q).first()
+        return s.scalars(q.with_for_update()).first()
 
     @staticmethod
     def _task_from(e: Event) -> TaskRow:
@@ -233,7 +234,8 @@ Role = Annotated[str, Header(alias="x-user-role")]
 
 
 def get_task(s: Session, task_id: int, role: str) -> TaskRow:
-    t = s.get(TaskRow, task_id)
+    """The task, locked until the commit (PostgreSQL), so two requests cannot both change it."""
+    t = s.get(TaskRow, task_id, with_for_update=True)
     if t is None or t.role != role:  # another role's task is invisible, not forbidden
         raise HTTPException(status.HTTP_404_NOT_FOUND, "task not found")
     return t
@@ -278,12 +280,20 @@ def claim(task_id: int, s: SessionDep, email: Email, role: Role) -> dict[str, An
     t = get_task(s, task_id, role)
     if t.status == "claimed" and t.assignee == email:
         return task_out(t)
-    if t.status != "open":
+    # The database decides: of two claims at the same moment, only one finds the task open.
+    won = s.execute(
+        update(TaskRow)
+        .where(TaskRow.id == task_id, TaskRow.role == role, TaskRow.status == "open")
+        .values(status="claimed", assignee=email, claimed_at=now())
+        .returning(TaskRow.id)
+        .execution_options(synchronize_session=False)
+    ).first()
+    s.commit()
+    s.refresh(t)
+    if won is None:
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"task is {t.status}" + (f" by {t.assignee}" if t.assignee else "")
         )
-    t.status, t.assignee, t.claimed_at = "claimed", email, now()
-    s.commit()
     return task_out(t)
 
 
