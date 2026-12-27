@@ -32,7 +32,8 @@ def load_pathway() -> Pathway:
     version_id = os.environ["ENGINE_VERSION_ID"]
     url = os.environ.get("DESIGNER_URL", "http://designer:8000")
     v = httpx.get(f"{url}/versions/{version_id}", timeout=10).raise_for_status().json()
-    if v["status"] not in ("published", "deployed"):
+    # "draining" too: a container that restarts must finish the cases it still has (DEP-02).
+    if v["status"] not in ("published", "deployed", "draining"):
         raise RuntimeError(f"version {version_id} is {v['status']}; only published versions run")
     return Pathway.from_dict(v["model"])
 

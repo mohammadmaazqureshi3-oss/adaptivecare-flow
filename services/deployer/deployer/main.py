@@ -82,6 +82,7 @@ class Deployer:
         self.image, self.health_timeout_s = image, health_timeout_s
         self.http = engine_http or httpx.Client(timeout=10)  # for talking to engines (drain, health)
         self.relay: OutboxRelay | None = None
+        self.resume_pending = False  # an engine could not be restarted yet; ``watch`` tries again
 
     def deploy(self, version_id: int, requested_by: str) -> DeploymentRow:
         version = self.fetch_version(version_id)
@@ -106,10 +107,17 @@ class Deployer:
             self.runtime.start(cfg)
             self._wait_healthy(cfg)
         except Exception as exc:
-            self.runtime.stop(cfg)
             self._finish(row.id, "failed", error=str(exc)[:500])
+            self._clean_up(cfg)
             raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, f"deploy failed: {exc}") from exc
         return self._finish(row.id, "running", cfg=cfg)
+
+    def _clean_up(self, cfg: EngineConfig) -> None:
+        """Remove what a failed deploy left; its own failure must not hide the first error."""
+        try:
+            self.runtime.stop(cfg)
+        except Exception:
+            log.exception("could not clean up %s", cfg.name)
 
     def undeploy(self, deployment_id: int) -> DeploymentRow:
         """DEP-02: drain, then retire when the last running case has finished."""
@@ -140,8 +148,10 @@ class Deployer:
         for row in rows:
             cfg = EngineConfig(**json.loads(row.config_json))
             url = self.runtime.url(cfg)
+            if url is None:
+                continue  # not reachable is not the same as "no cases left"
             try:
-                running = self.http.get(f"{url}/health").json()["running_cases"] if url else 0
+                running = self.http.get(f"{url}/health").json()["running_cases"]
             except (httpx.HTTPError, KeyError, ValueError):
                 continue  # try again on the next check
             if running == 0:
@@ -172,19 +182,28 @@ class Deployer:
     def watch(self, stop: threading.Event, interval_s: float = 2.0) -> None:
         while not stop.wait(interval_s):
             try:
+                if self.resume_pending:
+                    self.resume()
                 self.check_draining()
             except Exception:
                 log.exception("drain check failed; retrying")
 
     def resume(self) -> None:
-        """After a deployer restart, make sure every running deployment is up again."""
+        """After a deployer restart, make sure every engine with work is up again: running
+        deployments, and draining ones, whose cases must still finish (DEP-02)."""
+        live = select(DeploymentRow).where(DeploymentRow.status.in_(("running", "draining")))
         with self.db.sessions() as s:
-            rows = s.scalars(select(DeploymentRow).where(DeploymentRow.status == "running")).all()
+            rows = s.scalars(live).all()
+        self.resume_pending = False
         for row in rows:
             cfg = EngineConfig(**json.loads(row.config_json))
-            if not self.runtime.healthy(cfg):
-                log.info("restarting %s", cfg.name)
-                self.runtime.start(cfg)
+            try:
+                if not self.runtime.healthy(cfg):
+                    log.info("restarting %s", cfg.name)
+                    self.runtime.start(cfg)
+            except Exception:  # the other engines and the service itself must still start
+                log.exception("could not restart %s; retrying", cfg.name)
+                self.resume_pending = True
 
     def _record(self, cfg: EngineConfig, requested_by: str) -> DeploymentRow:
         with self.db.sessions.begin() as s:

@@ -92,21 +92,30 @@ class EngineService:
             log.warning("dropping %s without a case id", event.type)
             return
         with case_context(case_id), self._lock(case_id):
-            with self.store.sessions.begin() as s:
-                if s.scalar(select(CaseEventRow.seq).where(CaseEventRow.event_id == event.event_id)):
-                    return  # duplicate (I1)
-                case = self.cache.get(case_id) or self._load(s, case_id)
-                if case.status == "new" and not self._is_trigger(event):
-                    log.info("ignoring %s for unknown case %s", event.type, case_id)
-                    return
-                try:
-                    self._commit(s, case, event, case.apply(event))
-                except Exception:
-                    self.cache.pop(case_id, None)  # the in-memory case may be half-changed; rebuild next time
-                    raise
+            try:
+                case = self._process(case_id, event)
+            except Exception:
+                # The in-memory case may be ahead of the store, also when the COMMIT itself
+                # failed: forget it, so the redelivered event is applied to the stored state (I5).
+                self.cache.pop(case_id, None)
+                raise
+            if case is None:
+                return
             self.cache[case_id] = case
         if self.relay:
             self.relay.notify()
+
+    def _process(self, case_id: str, event: Event) -> Case | None:
+        """Apply and store one event in ONE transaction; None when there was nothing to do."""
+        with self.store.sessions.begin() as s:
+            if s.scalar(select(CaseEventRow.seq).where(CaseEventRow.event_id == event.event_id)):
+                return None  # duplicate (I1)
+            case = self.cache.get(case_id) or self._load(s, case_id)
+            if case.status == "new" and not self._is_trigger(event):
+                log.info("ignoring %s for unknown case %s", event.type, case_id)
+                return None
+            self._commit(s, case, event, case.apply(event))
+        return case
 
     def _commit(self, s: Session, case: Case, event: Event, outbound: list[Event]) -> None:
         log.info(
@@ -199,31 +208,40 @@ class Scheduler:
         self._thread: threading.Thread | None = None
 
     def tick(self) -> int:
-        """Fire every timer that is due now; returns how many fired."""
+        """Fire every timer that is due now; returns how many fired. A timer that fails stays
+        due and is tried again on the next tick; it does not hold up the other cases."""
         with self.svc.store.sessions() as s:
             due = s.scalars(
                 select(TimerRow)
                 .where(TimerRow.fired.is_(False), TimerRow.due_at <= self.clock())
                 .order_by(TimerRow.due_at)
             ).all()
+        fired = 0
         for timer in due:
-            scheduled = Event.from_json(timer.event_json)
-            fired = Event(
-                "TimerFired",
-                scheduled.payload,
-                event_id=derived_id(timer.id, "fired"),
-                case_id=scheduled.case_id,
-                token_id=scheduled.token_id,
-                pathway=scheduled.pathway,
-                version=scheduled.version,
-                timestamp=scheduled.payload["due_at"],
-            )
-            self.svc.on_event(fired)
-            with self.svc.store.sessions.begin() as s:
-                row = s.get(TimerRow, timer.id)
-                if row is not None:
-                    row.fired = True
-        return len(due)
+            try:
+                self._fire(timer)
+                fired += 1
+            except Exception:
+                log.exception("timer %s of case %s failed; retrying", timer.id, timer.case_id)
+        return fired
+
+    def _fire(self, timer: TimerRow) -> None:
+        scheduled = Event.from_json(timer.event_json)
+        fired = Event(
+            "TimerFired",
+            scheduled.payload,
+            event_id=derived_id(timer.id, "fired"),
+            case_id=scheduled.case_id,
+            token_id=scheduled.token_id,
+            pathway=scheduled.pathway,
+            version=scheduled.version,
+            timestamp=scheduled.payload["due_at"],
+        )
+        self.svc.on_event(fired)
+        with self.svc.store.sessions.begin() as s:
+            row = s.get(TimerRow, timer.id)
+            if row is not None:
+                row.fired = True
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="engine-scheduler", daemon=True)

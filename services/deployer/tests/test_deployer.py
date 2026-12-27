@@ -12,6 +12,8 @@ from care_events import Event, InMemoryBus, OutboxRow
 from deployer.db import Database, make_engine
 from deployer.main import create_app
 from deployer.psm import EngineConfig, engine_config
+from deployer.runtime import LocalRuntime
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -178,3 +180,73 @@ def test_an_idle_engine_retires_at_once(db: Database) -> None:
         dep = c.post("/versions/1/deploy", headers=ADMIN).json()
         assert c.delete(f"/deployments/{dep['id']}").json()["status"] == "retired"
         assert c.delete("/deployments/999").status_code == 404
+
+
+def test_dep02_a_restart_while_draining_keeps_the_engine_until_its_cases_end(db: Database) -> None:
+    """The engine is gone after a restart of the platform: it must come back, not be retired
+    with patients still in it."""
+    engine = FakeEngine(running=2)
+    http = httpx.Client(transport=httpx.MockTransport(engine.handler))
+
+    def app_with(runtime: LocalRuntime | FakeRuntime) -> FastAPI:
+        return create_app(
+            db, InMemoryBus(), runtime, fetch_version=lambda vid: VERSIONS[vid], engine_http=http
+        )
+
+    with TestClient(app_with(FakeRuntime())) as client:
+        dep = client.post("/versions/1/deploy", headers=ADMIN).json()
+        client.delete(f"/deployments/{dep['id']}")
+    started: list[str] = []
+
+    def start_engine(cfg: EngineConfig) -> str:
+        started.append(cfg.name)
+        return f"http://{cfg.name}:8000"
+
+    app = app_with(LocalRuntime(start_engine))
+    with TestClient(app) as client:
+        assert started == ["engine-triage-v3"]
+        assert app.state.deployer.check_draining() == 0
+        assert client.get("/deployments").json()[0]["status"] == "draining"
+
+
+def test_dep02_an_engine_that_cannot_be_reached_is_not_retired(db: Database) -> None:
+    engine, runtime = FakeEngine(running=2), FakeRuntime()
+    http = httpx.Client(transport=httpx.MockTransport(engine.handler))
+    app = create_app(db, InMemoryBus(), runtime, fetch_version=lambda vid: VERSIONS[vid], engine_http=http)
+    with TestClient(app) as client:
+        dep = client.post("/versions/1/deploy", headers=ADMIN).json()
+        client.delete(f"/deployments/{dep['id']}")
+        runtime.url = lambda cfg: None  # type: ignore[method-assign]
+        assert app.state.deployer.check_draining() == 0 and runtime.stopped == []
+
+
+def test_dep01_one_engine_that_cannot_restart_does_not_stop_the_deployer(db: Database) -> None:
+    VERSIONS[3] = {"id": 3, "pathway_id": "visit", "number": 1, "status": "published"}
+    with client_with(db, FakeRuntime()) as client:
+        client.post("/versions/1/deploy", headers=ADMIN)
+        client.post("/versions/3/deploy", headers=ADMIN)
+
+    class Broken(FakeRuntime):
+        def start(self, cfg: EngineConfig) -> None:
+            if cfg.pathway == "triage":
+                raise RuntimeError("docker start failed")
+            super().start(cfg)
+
+    runtime = Broken(healthy_after=0)
+    with client_with(db, runtime) as client:
+        assert client.get("/health").status_code == 200
+    assert [c.name for c in runtime.started] == ["engine-visit-v1"]
+
+
+def test_dep01_a_failed_deploy_is_recorded_even_when_the_clean_up_fails(db: Database) -> None:
+    class Down(FakeRuntime):
+        def start(self, cfg: EngineConfig) -> None:
+            raise RuntimeError("no such image")
+
+        def stop(self, cfg: EngineConfig) -> None:
+            raise httpx.ConnectError("docker is not running")
+
+    with client_with(db, Down()) as client:
+        r = client.post("/versions/1/deploy", headers=ADMIN)
+        assert r.status_code == 504 and "no such image" in r.json()["detail"]
+        assert client.get("/deployments").json()[0]["status"] == "failed"

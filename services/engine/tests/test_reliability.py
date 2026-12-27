@@ -19,7 +19,9 @@ from engine import service as service_module
 from engine.case import FINAL, Case
 from engine.service import EngineService
 from engine.store import CaseEventRow, CaseRow, Store, make_engine
+from sqlalchemy import event as sa_event
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 from workers import FakeWorkers, answer, load
 
 TRIAGE = load("triage")
@@ -175,6 +177,30 @@ def test_i5_crash_after_receive_before_commit_is_redelivered_and_processed_once(
     with store.sessions() as s:
         assert s.scalar(select(func.count()).select_from(CaseEventRow)) == 1
         assert s.scalar(select(func.count()).select_from(OutboxRow)) == 3  # CaseStarted + two tasks
+
+
+def test_i5_a_failed_commit_is_redelivered_and_loses_no_task(store: Store) -> None:
+    """The database refuses the COMMIT itself (connection lost, disk full) for a case that is
+    already in memory: the redelivered reply must still request the next task."""
+    svc = EngineService(TRIAGE, store)
+    svc.on_event(registration(1))
+    case_id = svc.case_id_for(registration(1))
+    assert case_id is not None
+    reply = answer(_latest_request(store, case_id, "predict"))  # its answer requests manual_triage
+    failures = iter([True])
+
+    def fail_once(_: Session) -> None:
+        if next(failures, False):
+            raise RuntimeError("connection lost during COMMIT")
+
+    sa_event.listen(store.sessions, "before_commit", fail_once)
+    with pytest.raises(RuntimeError):
+        svc.on_event(reply)
+    svc.on_event(reply)  # the broker redelivers the unacknowledged message
+    sa_event.remove(store.sessions, "before_commit", fail_once)
+    assert [e.payload["node"] for e in _requests(store, case_id)].count("manual_triage") == 1
+    in_memory, replayed = svc.cache[case_id], svc.load(case_id, full_replay=True)
+    assert replayed is not None and in_memory.state() == replayed.state()
 
 
 def test_i3_replaying_1000_random_cases_rebuilds_the_same_state() -> None:

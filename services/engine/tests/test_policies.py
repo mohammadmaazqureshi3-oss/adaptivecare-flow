@@ -9,10 +9,12 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 from care_events import Event, OutboxRow
 from engine import service as service_module
 from engine.case import Case, DoneStep, undo_levels
+from engine.main import load_pathway
 from engine.service import EngineService, Scheduler
 from engine.store import Store, TimerRow, make_engine
 from pathway_core import Pathway
@@ -352,3 +354,57 @@ def test_dep02_a_draining_engine_finishes_running_cases_but_starts_no_new_ones(s
         svc.on_event(answer(requested(store, node)[0]))
     assert svc.running_cases() == 0
     assert EngineService(VISIT, store).draining  # the flag survives a restart
+
+
+def test_eng06_one_timer_that_keeps_failing_does_not_hold_up_the_others(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A case that cannot be processed must not stop another patient's escalation."""
+    svc, scheduler, clock = started(store)
+    svc.on_event(registration(2))
+    with store.sessions() as s:
+        first = s.scalars(select(TimerRow).order_by(TimerRow.due_at)).first()
+    assert first is not None
+    real, handled = svc.on_event, []
+
+    def on_event(event: Event) -> None:
+        if event.case_id == first.case_id:
+            raise RuntimeError("this case cannot be processed")
+        handled.append(event.case_id)
+        real(event)
+
+    monkeypatch.setattr(svc, "on_event", on_event)
+    clock.set(minutes=600)
+    scheduler.tick()
+    assert handled and first.case_id not in handled
+    with store.sessions() as s:  # the failed timers stay due, so the next tick tries them again
+        waiting = s.scalars(select(TimerRow.case_id).where(TimerRow.fired.is_(False))).all()
+    assert first.case_id in waiting
+
+
+@pytest.mark.parametrize("status", ["published", "deployed", "draining"])
+def test_dep02_a_restarted_engine_loads_its_version_even_while_draining(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """Running cases finish on their version (DEP-02), also when its container restarts."""
+    monkeypatch.delenv("ENGINE_MODEL_FILE", raising=False)
+    monkeypatch.setenv("ENGINE_VERSION_ID", "7")
+    reply = httpx.Response(
+        200,
+        json={"status": status, "model": TRIAGE.to_dict()},
+        request=httpx.Request("GET", "http://designer"),
+    )
+    monkeypatch.setattr(httpx, "get", lambda *_, **__: reply)
+    assert load_pathway().id == "triage"
+
+
+@pytest.mark.parametrize("status", ["draft", "verified", "retired"])
+def test_dep01_an_engine_refuses_a_version_that_may_not_run(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    monkeypatch.delenv("ENGINE_MODEL_FILE", raising=False)
+    monkeypatch.setenv("ENGINE_VERSION_ID", "7")
+    reply = httpx.Response(200, json={"status": status}, request=httpx.Request("GET", "http://designer"))
+    monkeypatch.setattr(httpx, "get", lambda *_, **__: reply)
+    with pytest.raises(RuntimeError, match=status):
+        load_pathway()
